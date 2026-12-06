@@ -1,0 +1,11 @@
+numpy
+matplotlib
+pandas
+scipy
+seaborn
+ruptures
+statsmodels
+scikit-learn
+alphacsc
+pygsp
+networkx
