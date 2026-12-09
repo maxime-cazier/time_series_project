@@ -8,6 +8,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib import animation
 from matplotlib.collections import LineCollection
+import time
 
 def get_graph_from_numpy(adjacency_matrix: np.ndarray) -> graphs.Graph:
     graph = graphs.Graph(adjacency_matrix)
@@ -84,8 +85,16 @@ def temporal_fourier_transform(signal: np.ndarray, eigenvectors: np.ndarray) -> 
     return signal.dot(eigenvectors.conj())
 
 
+def temporal_fast_fourier_transform(signal: np.ndarray):
+    return np.fft.fft(signal, axis=1) / np.sqrt(signal.shape[1])
+
+
 def temporal_inverse_fourier(fourier_coeffs: np.ndarray, eigenvectors: np.ndarray) -> np.ndarray:
     return fourier_coeffs.dot(eigenvectors)
+
+
+def temporal_inverse_fast_fourier_transform(fourier_coeffs: np.ndarray):
+    return np.fft.ifft(fourier_coeffs, axis=1) * np.sqrt(fourier_coeffs.shape[1])
 
 
 def temporal_grad_matrice(T: int) -> np.ndarray:
@@ -287,6 +296,146 @@ def show_joint_spectal_analysis(X_hat, wk, lbd, s, output_path="joint_spectrum.p
     return output_path
 
 
-graph, x_initial = line_with_obstacle_initialisation(20, 2, 2)
-x_hat, wk, lbd = build_jft_wave_variation(x_initial, graph, 100, 0.50)
-show_joint_spectal_analysis(x_hat, wk, lbd, 0.50)
+#graph, x_initial = line_with_obstacle_initialisation(20, 2, 2)
+#x_hat, wk, lbd = build_jft_wave_variation(x_initial, graph, 100, 0.50)
+#show_joint_spectal_analysis(x_hat, wk, lbd, 0.50)
+
+
+
+
+
+#######################
+def cheytchev_coef(f_x, x, deg):
+    return np.polynomial.chebyshev.chebfit(x, f_x, deg)
+
+
+def chebytchev_graph_filtering(X_graph, lbd_max, L, h, deg):
+    lbd = np.linspace(0, lbd_max, 1000)
+    h_lbd = h(lbd)
+
+    normalized_lbd = (2*lbd - lbd_max) / lbd_max
+    normalized_L = (2/lbd_max) * L - sparse.identity(X_graph.shape[0], format="csc")
+    coef = cheytchev_coef(h_lbd, normalized_lbd, deg)
+
+    y0 = X_graph
+    y1 = normalized_L @ X_graph
+
+    result = ((coef[0]*y0) if len(coef) > 0 else 0) + ((coef[1]*y1) if len(coef) > 1 else 0)
+
+    for i in range(2, len(coef)):
+        y2 = 2* normalized_L @ y1 - y0
+        result += coef[i] * y2
+        y0 = y1
+        y1 = y2
+
+    return result
+
+def fast_fourier_chebytchev(X, lbd_max, L, h, deg):
+    X_bar = temporal_fast_fourier_transform(X)
+    wk = 2*np.pi*np.arange(X.shape[1])/X.shape[1]
+
+    def h_k(w):
+        def method(lbd):
+            return h(lbd, w)
+
+        return method
+    
+    for k in range(X.shape[1]):
+        X_bar[:, k] = chebytchev_graph_filtering(X_bar[:, k], lbd_max, L, h_k(wk[k]), deg)
+
+    new_X = temporal_inverse_fast_fourier_transform(X_bar)
+
+    return new_X
+
+
+
+def comparaison_ffc_classic_filtering():
+    s = 0.1
+    T = 100
+    node = 20
+    graph, x_initial = line_with_obstacle_initialisation(node, 2, 2)
+    N = x_initial.shape[0]
+
+    def h(l,w):
+        a = (1 - s*l)*np.exp(-1j*w)
+        return np.where(np.isclose(a, 1), T, (a**T - 1)/(a - 1))
+
+    x_hat, wk, lbd = build_jft_heat_variation(x_initial, graph, T, s)
+    _, temporal_eigen = temporal_fourier_basis(T)
+    _, graph_eigen = graph_fourier_basis(graph)
+    X_exact = joint_inverse_fourier(x_hat, graph_eigen, temporal_eigen)
+
+
+    expended_x_initial = np.zeros((N,T))
+    expended_x_initial[:,0] = x_initial
+
+    errs = []
+    degs = [2, 5, 10, 20, 50, 100]
+    for deg in degs:
+        X_cheb = fast_fourier_chebytchev(expended_x_initial, 10, graph.L.tocsc(), h, deg)
+
+        err = np.linalg.norm(X_cheb - X_exact) / np.linalg.norm(X_exact)
+        errs.append(err)
+
+    """This part was made with Mistral Large 4"""
+    plt.figure()
+    plt.semilogy(degs, errs, marker="o")
+    plt.xlabel("deg")
+    plt.ylabel("relative error (log scale)")
+    plt.title("Error of FFC")
+    plt.grid(True, which="both")
+    plt.savefig("err_ffc.png")
+    plt.close()
+
+
+def time_comparaison_ffc_classic_filtering():
+    s = 0.1
+    T = 100
+    deg = 50
+    nodes = [10, 20, 50, 100]
+
+    classic_way_time = []
+    ffc_time = []
+    Ns = []
+
+    for node in nodes:
+        print(node)
+        graph, x_initial = line_with_obstacle_initialisation(node, 2, 2)
+        N = x_initial.shape[0]
+        Ns.append(node)
+
+        def h(l,w):
+            a = (1 - s*l)*np.exp(-1j*w)
+            return np.where(np.isclose(a, 1), T, (a**T - 1)/(a - 1))
+        
+        timer = time.time()
+        x_hat, wk, lbd = build_jft_heat_variation(x_initial, graph, T, s)
+        _, temporal_eigen = temporal_fourier_basis(T)
+        _, graph_eigen = graph_fourier_basis(graph)
+        X_exact = joint_inverse_fourier(x_hat, graph_eigen, temporal_eigen)
+
+        classic_way_time.append(time.time() - timer)
+
+
+        expended_x_initial = np.zeros((N,T))
+        expended_x_initial[:,0] = x_initial
+
+        timer = time.time()
+        X_cheb = fast_fourier_chebytchev(expended_x_initial, 10, graph.L.tocsc(), h, 50)
+        ffc_time.append(time.time() - timer)
+
+
+    """This part was made with Mistral Large 4"""
+    plt.figure()
+    plt.plot(Ns, classic_way_time, marker="o", label="classic (joint Fourier)")
+    plt.plot(Ns, ffc_time, marker="s", label="FFC (Chebyshev)")
+    plt.xlabel("number of nodes N")
+    plt.ylabel("computation time (s)")
+    plt.title("Time Comparaison with FFC")
+    plt.legend()
+    plt.grid(True)
+    plt.savefig("time_ffc.png")
+    plt.close()
+
+
+time_comparaison_ffc_classic_filtering()
